@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Car Menorah Parade — Join the Music</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+    background: radial-gradient(ellipse at 50% 20%, #1b2a5a 0%, #0a1030 60%, #050818 100%);
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color:#f4f1e8; text-align:center; padding:24px; }
+  main { max-width: 420px; width:100%; }
+  .flames { font-size: 44px; letter-spacing: 4px; filter: drop-shadow(0 0 12px #ffb52e); }
+  h1 { font-size: 28px; margin: 8px 0 4px; }
+  p.sub { margin: 0 0 28px; opacity:.75; font-size: 15px; }
+  button { font: inherit; border:0; cursor:pointer; border-radius: 999px; }
+  #join { background: linear-gradient(#ffd45e,#f0a020); color:#2a1a00; font-weight:700; font-size:22px; padding:18px 44px;
+    box-shadow: 0 0 30px rgba(255,180,50,.45); }
+  #join:disabled { opacity:.5; box-shadow:none; }
+  #status { margin-top: 26px; font-size: 15px; min-height: 22px; opacity:.85; }
+  #now { margin-top: 18px; font-size: 20px; font-weight: 600; }
+  #clock { margin-top: 6px; font-variant-numeric: tabular-nums; opacity:.6; font-size: 14px; }
+  #controls { display:none; margin-top: 22px; gap:10px; justify-content:center; flex-wrap:wrap; }
+  #controls button { background:#ffffff18; color:#f4f1e8; padding:10px 20px; font-size:15px; }
+  .tip { margin-top: 30px; font-size: 13px; opacity:.55; line-height:1.5; }
+</style>
+</head>
+<body>
+<main>
+  <div class="flames">🕎</div>
+  <h1>Car Menorah Parade</h1>
+  <p class="sub">Park City → The Bistro, Canyons Village</p>
+  <button id="join" disabled>Loading…</button>
+  <div id="status"></div>
+  <div id="now"></div>
+  <div id="clock"></div>
+  <div id="controls">
+    <button id="resync">Resync</button>
+    <button id="stop">Stop</button>
+  </div>
+  <div class="tip">Tap “Join” once, then turn your phone volume up (or connect to your car’s Bluetooth/aux).<br>Everyone who joins hears the same song at the same moment.<br>Keep this page open and your screen on.</div>
+</main>
+<audio id="audio" preload="auto" playsinline></audio>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const audio = $('audio');
+  let offset = 0;            // serverNow = Date.now() + offset
+  let cfg = null, total = 0, start = 0;
+  let playing = false, timer = null, curIdx = -1, wakeLock = null;
+
+  const serverNow = () => Date.now() + offset;
+
+  async function syncClock(samples = 8) {
+    let best = null;
+    for (let i = 0; i < samples; i++) {
+      const w0 = Date.now(), p0 = performance.now();
+      try {
+        const r = await fetch('/api/time?r=' + Math.random(), { cache: 'no-store' });
+        const j = await r.json();
+        const rtt = performance.now() - p0;
+        const off = j.t - (w0 + rtt / 2);
+        if (!best || rtt < best.rtt) best = { rtt, off };
+      } catch (e) {}
+      await new Promise(r => setTimeout(r, 120));
+    }
+    if (best) offset = best.off;
+    return !!best;
+  }
+
+  async function loadConfig() {
+    const r = await fetch('/music/tracks.json?r=' + Date.now(), { cache: 'no-store' });
+    cfg = await r.json();
+    cfg.tracks = cfg.tracks || [];
+    total = cfg.tracks.reduce((s, t) => s + t.duration, 0);
+    start = Date.parse(cfg.startTime || '2026-01-01T00:00:00Z');
+  }
+
+  // Where the shared timeline is right now: {wait} seconds until start, or {idx, t}
+  function where() {
+    const el = (serverNow() - start) / 1000;
+    if (el < 0) return { wait: -el };
+    let p = el % total;
+    for (let i = 0; i < cfg.tracks.length; i++) {
+      if (p < cfg.tracks[i].duration) return { idx: i, t: p };
+      p -= cfg.tracks[i].duration;
+    }
+    return { idx: 0, t: 0 };
+  }
+
+  function fmt(s) {
+    s = Math.ceil(s);
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+    return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0');
+  }
+
+  function tick() {
+    if (!playing) return;
+    const w = where();
+    if (w.wait !== undefined) {
+      if (!audio.paused) audio.pause();
+      curIdx = -1;
+      $('status').textContent = 'Music starts in ' + fmt(w.wait) + ' — you’re in!';
+      $('now').textContent = '';
+      return;
+    }
+    const track = cfg.tracks[w.idx];
+    $('now').textContent = '♪ ' + track.title;
+    $('status').textContent = 'Playing in sync with everyone';
+    if (w.idx !== curIdx) {
+      curIdx = w.idx;
+      audio.src = '/music/' + encodeURIComponent(track.file);
+      audio.addEventListener('loadedmetadata', function f() {
+        audio.removeEventListener('loadedmetadata', f);
+        const w2 = where();
+        if (w2.idx === curIdx) audio.currentTime = w2.t + 0.15;
+        audio.play().catch(() => {});
+      });
+      audio.load();
+      if ('mediaSession' in navigator) {
+        navigator.mediaSession.metadata = new MediaMetadata({ title: track.title, artist: 'Car Menorah Parade' });
+      }
+      return;
+    }
+    if (audio.paused && audio.readyState >= 2) audio.play().catch(() => {});
+    if (audio.readyState < 2) return;
+    const drift = audio.currentTime - w.t;   // + = ahead
+    if (Math.abs(drift) > 0.35) {
+      audio.currentTime = w.t + 0.1;
+      audio.playbackRate = 1;
+    } else if (Math.abs(drift) > 0.04) {
+      audio.playbackRate = drift > 0 ? 0.97 : 1.03;
+    } else {
+      audio.playbackRate = 1;
+    }
+  }
+
+  async function join() {
+    $('join').disabled = true;
+    $('status').textContent = 'Syncing clocks…';
+    // Unlock audio on this tap (required by iOS/Android)
+    audio.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAABErAAABAAgAZGF0YQAAAAA=';
+    audio.play().catch(() => {});
+    await syncClock(10);
+    await loadConfig();
+    if (!cfg.tracks.length) { $('status').textContent = 'Music isn’t uploaded yet — check back soon!'; $('join').disabled = false; return; }
+    playing = true; curIdx = -1;
+    $('join').style.display = 'none';
+    $('controls').style.display = 'flex';
+    try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
+    tick();
+    timer = setInterval(tick, 500);
+    setInterval(() => syncClock(4), 60000);
+  }
+
+  function stop() {
+    playing = false; clearInterval(timer); audio.pause(); curIdx = -1;
+    try { wakeLock && wakeLock.release(); } catch (e) {}
+    $('controls').style.display = 'none';
+    $('join').style.display = ''; $('join').disabled = false; $('join').textContent = 'Join the Music';
+    $('status').textContent = ''; $('now').textContent = '';
+  }
+
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState === 'visible' && playing) {
+      try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
+      tick();
+    }
+  });
+
+  $('join').addEventListener('click', join);
+  $('stop').addEventListener('click', stop);
+  $('resync').addEventListener('click', async () => { await syncClock(8); curIdx = -1; tick(); });
+
+  setInterval(() => {
+    const d = new Date(serverNow());
+    $('clock').textContent = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  }, 250);
+
+  $('join').textContent = 'Join the Music'; $('join').disabled = false;
+})();
+</script>
+</body>
+</html>
